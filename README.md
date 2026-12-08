@@ -2,7 +2,7 @@
 
 > **Important:** This is a sample project for demonstration purposes only. It is not intended for production use without thorough review, testing, and hardening.
 
-**When to use this.** Use this when credit sharing is disabled on the payer account. AWS Ops Agent credits are issued to the payer account, but the usage happens in linked accounts, so the credits can expire unused. This automation splits the credit and transfers the portions to the linked accounts that incurred the usage.
+**When to use this.** Use this when credit sharing is disabled on the payer account. Credits are issued to the payer account, while the usage happens in linked accounts, so the credits can expire unused. This automation splits the credit and transfers the portions to the linked accounts that incurred the usage.
 
 A Python 3.13 AWS Lambda function, deployed with AWS SAM, that splits eligible AWS Ops Agent (formerly AWS DevOps Agent) credits and transfers the portions to linked accounts based on their usage. It runs on a monthly schedule. Without configuration it runs in `DRY_RUN` mode and changes no credit.
 
