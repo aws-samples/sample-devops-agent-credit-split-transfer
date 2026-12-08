@@ -48,7 +48,7 @@ Parameters (set with `--parameter-overrides` or in the guided prompts):
 | Parameter | Default | Meaning |
 |---|---|---|
 | `ScheduleExpression` | `cron(0 12 L-1 * ? *)` | When the schedule fires (UTC). The default is the second-to-last day of each month. |
-| `CreditNamePrefix` | `DevOps Agent` | Description prefix of eligible credits. Credit descriptions still start with `DevOps Agent`, even though the service is now AWS Ops Agent. |
+| `CreditNamePrefix` | `DevOps Agent` | Description prefix of eligible credits. Credit descriptions still start with `DevOps Agent`. |
 | `CreditType` | `Promotion` | Eligible credit type |
 | `ServiceName` | `AWSDevOpsAgent` | Service code used for the usage query. It has not changed with the rename to Ops Agent. |
 | `UsageDelta` | `10` | Expected usage growth in percent (0 to 100) |
