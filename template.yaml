@@ -1,0 +1,342 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Ops Agent credit split/transfer. Monthly scheduled Lambda that splits and
+  transfers AWS credits. No API Gateway, function URL or cross-account invoke.
+
+Parameters:
+  ScheduleExpression:
+    Type: String
+    Default: cron(0 12 L-1 * ? *)
+    Description: EventBridge Scheduler expression (UTC). Default is the second-to-last day of each month.
+  CreditNamePrefix:
+    Type: String
+    Default: DevOps Agent
+    Description: Description prefix of eligible credits. Credit descriptions still start with DevOps Agent.
+    MinLength: 1
+  CreditType:
+    Type: String
+    Default: Promotion
+    MinLength: 1
+  ServiceName:
+    Type: String
+    Default: AWSDevOpsAgent
+    Description: Service code used for the usage query. It has not changed with the rename to Ops Agent.
+    MinLength: 1
+  UsageDelta:
+    Type: String
+    Default: '10'
+    Description: Percent, 0 to 100.
+  MaxAccounts:
+    Type: String
+    Default: '99'
+    Description: 1 to 99.
+  RetryLimit:
+    Type: String
+    Default: '3'
+    Description: 0 to 10.
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARN, ERROR]
+    Description: Application log level. DEBUG adds the account ranking and each planned portion.
+  RunMode:
+    Type: String
+    Default: DRY_RUN
+    AllowedValues: [DRY_RUN, EXECUTE]
+
+Resources:
+  DataKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Encrypts Ops Agent credit split state, reports, topic and logs
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          # Delegates access control to IAM policies in this account.
+          - Sid: EnableAccountIamPolicies
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: AllowCloudWatchLogs
+            Effect: Allow
+            Principal:
+              Service: !Sub logs.${AWS::Region}.amazonaws.com
+            Action: [kms:Encrypt, kms:Decrypt, kms:ReEncrypt*, kms:GenerateDataKey*, kms:DescribeKey]
+            Resource: '*'
+            Condition:
+              ArnLike:
+                kms:EncryptionContext:aws:logs:arn: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-*
+  DataKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/${AWS::StackName}-credit-split
+      TargetKeyId: !Ref DataKey
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-credit-split
+      RetentionInDays: 400
+      KmsKeyId: !GetAtt DataKey.Arn
+
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !GetAtt DataKey.Arn
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  ReportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: 1
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt DataKey.Arn
+      LoggingConfiguration:
+        DestinationBucketName: !Ref LogBucket
+        LogFilePrefix: access-logs/
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-noncurrent-report-versions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  ReportBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReportBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyNonTls
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ReportBucket.Arn
+              - !Sub ${ReportBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  LogBucket:
+    Type: AWS::S3::Bucket
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: Destination access-log bucket; logging it would recurse.
+          - id: CKV_AWS_145
+            comment: S3 server access log delivery requires SSE-S3 on this bucket.
+      guard:
+        SuppressedRules:
+          - S3_BUCKET_LOGGING_ENABLED
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: 1
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-access-logs
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+  LogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: S3ServerAccessLogsPolicy
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub ${LogBucket.Arn}/*
+            Condition:
+              ArnLike:
+                aws:SourceArn: !GetAtt ReportBucket.Arn
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: DenyNonTls
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt LogBucket.Arn
+              - !Sub ${LogBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: !GetAtt DataKey.Arn
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+  FunctionPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W11
+            reason: >-
+              billing:GetCredits, billing:SplitCredit and billing:TransferCredit
+              have no resource types, so IAM requires Resource "*". The
+              ce:GetCostAndUsage call passes no billing view ARN. All other
+              statements are scoped to this stack's resources.
+    Properties:
+      Roles:
+        - !Ref FunctionRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: Billing
+          Effect: Allow
+          Action: [billing:GetCredits, billing:SplitCredit, billing:TransferCredit]
+          Resource: '*'
+        - Sid: CostExplorer
+          Effect: Allow
+          Action: ce:GetCostAndUsage
+          Resource: '*'
+        - Sid: State
+          Effect: Allow
+          Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:UpdateItem, dynamodb:Query]
+          Resource: !GetAtt StateTable.Arn
+        - Sid: Reports
+          Effect: Allow
+          Action: s3:PutObject
+          Resource: !Sub ${ReportBucket.Arn}/reports/*
+        - Sid: Notify
+          Effect: Allow
+          Action: sns:Publish
+          Resource: !Ref NotificationTopic
+        - Sid: Logs
+          Effect: Allow
+          Action: [logs:CreateLogStream, logs:PutLogEvents]
+          Resource: !Sub ${FunctionLogGroup.Arn}:*
+        - Sid: Kms
+          Effect: Allow
+          Action: [kms:Decrypt, kms:GenerateDataKey]
+          Resource: !GetAtt DataKey.Arn
+
+  CreditSplitFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      # Build packages only the two runtime modules plus requirements.txt (see Makefile).
+      CodeUri: .
+      Handler: devops_agent_credit_split.lambda_handler
+      Runtime: python3.13
+      Timeout: 900
+      MemorySize: 256
+      Role: !GetAtt FunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogGroup
+        LogFormat: JSON
+        ApplicationLogLevel: !Ref LogLevel
+        SystemLogLevel: WARN
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref StateTable
+          REPORT_BUCKET: !Ref ReportBucket
+          NOTIFICATION_TOPIC_ARN: !Ref NotificationTopic
+          RUN_MODE: !Ref RunMode
+          CREDIT_NAME_PREFIX: !Ref CreditNamePrefix
+          CREDIT_TYPE: !Ref CreditType
+          SERVICE_NAME: !Ref ServiceName
+          USAGE_DELTA: !Ref UsageDelta
+          MAX_ACCOUNTS: !Ref MaxAccounts
+          RETRY_LIMIT: !Ref RetryLimit
+      Events:
+        MonthlySchedule:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: !Ref ScheduleExpression
+            ScheduleExpressionTimezone: UTC
+            Input: '{"trigger":"schedule"}'
+
+Outputs:
+  FunctionArn:
+    Value: !GetAtt CreditSplitFunction.Arn
+  ReportLocation:
+    Value: !Sub s3://${ReportBucket}/reports/
+  TableName:
+    Value: !Ref StateTable
+  NotificationTopicArn:
+    Value: !Ref NotificationTopic

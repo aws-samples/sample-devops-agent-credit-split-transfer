@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Test caches
+.hypothesis/
+.pytest_cache/
+
+# AWS SAM build output
+.aws-sam/
+samconfig.toml
+
+# Editor and OS
+.DS_Store
+.idea/
+
+# Kiro specs (not published)
+.kiro/

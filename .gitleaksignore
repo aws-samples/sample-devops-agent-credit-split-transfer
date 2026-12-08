@@ -1,0 +1,8 @@
+# False positives: a made-up access key ID used in
+# tests/test_reporting.py to check that scrub_text removes access keys.
+# It is not a real credential. The tests now use AWS's documented example key.
+28de952cba237cd8de70e2ccd6ec4c853e116369:tests/test_reporting.py:aws-access-token:272
+28de952cba237cd8de70e2ccd6ec4c853e116369:tests/test_reporting.py:aws-access-token:273
+28de952cba237cd8de70e2ccd6ec4c853e116369:tests/test_reporting.py:aws-access-token:298
+28de952cba237cd8de70e2ccd6ec4c853e116369:tests/test_reporting.py:aws-access-token:302
+28de952cba237cd8de70e2ccd6ec4c853e116369:tests/test_reporting.py:aws-access-token:307
